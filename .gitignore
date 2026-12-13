@@ -1,0 +1,25 @@
+# Build & Packaging Artifacts
+dist/
+build/
+native-win/build*/
+*.obj
+*.o
+*.res
+*.pdb
+*.ilk
+*.exe
+*.dll
+*.lib
+
+# Local SDKs, Models & Runtime State
+.sdk/
+models/
+npu_cache/
+pet_state.json
+*.log
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
