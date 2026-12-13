@@ -22,13 +22,13 @@
 ## 快速使用（免安装）
 
 1. 前往 [Releases](https://github.com/chummumm/npu-pet/releases) 下载 64 位免安装压缩包并解压（例如 `D:\硅宝\`）。
-2. 在解压目录打开 PowerShell，下载 Intel NPU 优化模型（默认 `OpenVINO/Qwen3-8B-int4-cw-ov`，约 4.5 GB）：
+2. 在解压目录打开 PowerShell，下载 Intel NPU 优化模型（默认走国内镜像 `hf-mirror.com` 下载 `OpenVINO/Qwen3-8B-int4-cw-ov`，约 4.5 GB）：
    ```powershell
    .\download_model.ps1
-   # 国内网络可使用镜像加速：
-   .\download_model.ps1 -UseMirror
    # 或选择更轻量的 4B 模型（约 2.2 GB）：
-   .\download_model.ps1 -Model Qwen3-4B-int4-ov -UseMirror
+   .\download_model.ps1 -Model Qwen3-4B-int4-ov
+   # 如需走 HuggingFace 官方源，加 -Official：
+   .\download_model.ps1 -Official
    ```
 3. 双击 `硅宝.exe` 启动。首次加载模型到 NPU 时会编译缓存到目录内 `npu_cache/`（约 30~60 秒），之后再次启动只需数秒。
 

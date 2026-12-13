@@ -60,11 +60,11 @@ cat << 'EOF' > "$OUT/使用说明.txt"
 ================================================
 
 【首次准备（若下载的是不含模型的 Release 包）】
-在 PowerShell 中运行：
+在 PowerShell 中运行（默认走国内镜像 hf-mirror.com）：
   .\download_model.ps1
-（国内网络可加镜像参数：.\download_model.ps1 -UseMirror）
 也支持轻量版模型：
-  .\download_model.ps1 -Model Qwen3-4B-int4-ov -UseMirror
+  .\download_model.ps1 -Model Qwen3-4B-int4-ov
+（如需走 HuggingFace 官方源可加 -Official）
 
 【直接运行】
 双击 硅宝.exe 即可运行，无需安装 Python，无需安装运行库。

@@ -1,12 +1,12 @@
 ﻿param(
     [ValidateSet("Qwen3-8B-int4-cw-ov", "Qwen3-4B-int4-ov")]
     [string]$Model = "Qwen3-8B-int4-cw-ov",
-    [switch]$UseMirror
+    [switch]$Official
 )
 
 $ErrorActionPreference = "Stop"
 
-$BaseHost = if ($UseMirror) { "https://hf-mirror.com" } else { "https://huggingface.co" }
+$BaseHost = if ($Official) { "https://huggingface.co" } else { "https://hf-mirror.com" }
 $RepoId = "OpenVINO/$Model"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $TargetDir = Join-Path $ScriptDir "models\$Model"
