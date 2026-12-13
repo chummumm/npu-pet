@@ -77,6 +77,7 @@ public:
     void restore_telemetry(int total_tokens, int total_requests, double last_tps, double last_ttft_ms);
     bool submit(BrainRequest req);
     void switch_model(const std::string& model_name);
+    std::vector<std::string> refresh_available_models();
 
     BrainTelemetry snapshot() const;
     std::vector<std::string> available_models() const;

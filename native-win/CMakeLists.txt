@@ -17,6 +17,7 @@ add_executable(guibao WIN32
     src/pet_state.cpp
     src/storage.cpp
     src/updater.cpp
+    src/model_downloader.cpp
     src/window_watcher.cpp
     src/clipboard_watcher.cpp
     src/npu_brain.cpp

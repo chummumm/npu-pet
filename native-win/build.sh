@@ -53,6 +53,7 @@ SOURCES=(
   pet_state.cpp
   storage.cpp
   updater.cpp
+  model_downloader.cpp
   window_watcher.cpp
   clipboard_watcher.cpp
   npu_brain.cpp

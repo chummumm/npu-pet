@@ -14,7 +14,6 @@ mkdir -p "$OUT/runtime" "$OUT/models" "$OUT/npu_cache"
 
 echo "==> Copying 64-bit native executable..."
 cp "$SRC_DIR/build-x64/硅宝.exe" "$OUT/硅宝.exe"
-cp "$ROOT/download_model.ps1" "$OUT/download_model.ps1"
 
 echo "==> Copying minimal 64-bit OpenVINO GenAI + NPU/GPU/CPU runtime DLLs..."
 OV_FILES=(
@@ -59,16 +58,11 @@ cat << 'EOF' > "$OUT/使用说明.txt"
 硅宝 · Intel AI Boost NPU 原生 64 位免安装版
 ================================================
 
-【首次准备（若下载的是不含模型的 Release 包）】
-在 PowerShell 中运行（默认走国内镜像 hf-mirror.com）：
-  .\download_model.ps1
-也支持轻量版模型：
-  .\download_model.ps1 -Model Qwen3-4B-int4-ov
-（如需走 HuggingFace 官方源可加 -Official）
-
-【直接运行】
-双击 硅宝.exe 即可运行，无需安装 Python，无需安装运行库。
-首次加载 Qwen3-8B 模型到 Intel NPU 时会编译缓存到 npu_cache/（约 30~60 秒），之后再次启动只需数秒。
+【直接运行（自动下载模型）】
+双击 硅宝.exe 即可运行，无需安装 Python，无需安装运行库，也无需手动敲命令。
+- 若 models/ 目录内未检测到本地模型，硅宝会自动通过国内镜像（hf-mirror.com）断点续传下载 Qwen3-8B-int4-cw-ov（约 4.5 GB），下载完成后自动加载到 Intel AI Boost NPU。
+- 首次加载模型到 Intel NPU 时会编译缓存到 npu_cache/（约 30~60 秒），之后再次启动只需数秒。
+- 后续版本更新：打开「仪表盘与设置」点击右上角「检查更新」即可 1 秒增量升级主程序（~2.3 MB）。
 
 【基础交互】
 - 双击史莱姆 / 双击右下角托盘图标：打开/关闭聊天窗口

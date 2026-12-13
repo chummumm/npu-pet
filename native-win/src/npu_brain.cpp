@@ -112,8 +112,13 @@ std::vector<std::string> NPUBrain::discover_models(const std::wstring& app_dir) 
     }
     for (const auto& entry : fs::directory_iterator(models_root, ec)) {
         if (!entry.is_directory(ec)) continue;
-        if (fs::exists(entry.path() / L"openvino_model.xml", ec)) {
-            models.push_back(wide_to_utf8(entry.path().filename().wstring()));
+        fs::path xml = entry.path() / L"openvino_model.xml";
+        fs::path bin = entry.path() / L"openvino_model.bin";
+        if (fs::exists(xml, ec) && fs::exists(bin, ec)) {
+            uint64_t bin_sz = fs::file_size(bin, ec);
+            if (!ec && bin_sz >= 10ULL * 1024ULL * 1024ULL) {
+                models.push_back(wide_to_utf8(entry.path().filename().wstring()));
+            }
         }
     }
     std::sort(models.begin(), models.end(), [](const std::string& a, const std::string& b) {
@@ -199,6 +204,15 @@ bool NPUBrain::submit(BrainRequest req) {
 
 void NPUBrain::switch_model(const std::string& model_name) {
     if (model_name.empty()) return;
+    if (!worker_.joinable()) {
+        target_model_ = model_name;
+        {
+            std::lock_guard<std::mutex> lk(state_mu_);
+            model_name_ = model_name;
+        }
+        start();
+        return;
+    }
     {
         std::lock_guard<std::mutex> lk(queue_mu_);
         pending_model_switch_ = model_name;
@@ -207,6 +221,15 @@ void NPUBrain::switch_model(const std::string& model_name) {
     }
     cancel_current_.store(true);
     queue_cv_.notify_one();
+}
+
+std::vector<std::string> NPUBrain::refresh_available_models() {
+    auto found = discover_models(app_dir_);
+    {
+        std::lock_guard<std::mutex> lk(state_mu_);
+        available_models_ = found;
+    }
+    return found;
 }
 
 BrainTelemetry NPUBrain::snapshot() const {

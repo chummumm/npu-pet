@@ -3,6 +3,7 @@
 #include "common.h"
 #include "d2d_utils.h"
 #include "dashboard_panel.h"
+#include "model_downloader.h"
 #include "npu_brain.h"
 #include "pet_state.h"
 #include "slime_window.h"
@@ -156,6 +157,7 @@ public:
 
         tray_.create(ctrl_hwnd_, hinst_);
         updater_ = std::make_unique<AppUpdater>(ctrl_hwnd_, app_dir_);
+        model_downloader_ = std::make_unique<ModelDownloader>(ctrl_hwnd_, app_dir_);
 
         // Initialize native 64-bit OpenVINO GenAI NPU brain & restore persisted memory + telemetry
         brain_ = std::make_unique<NPUBrain>(ctrl_hwnd_, app_dir_, stats_.preferred_model);
@@ -179,14 +181,28 @@ public:
         // Show slime immediately (<50ms cold start!)
         slime_.show();
         bubble_.set_accent(slime_.active_accent_hex());
-        bubble_.show_message(
-            "正在往你的 Intel AI Boost NPU 里塞大脑（" + brain_->snapshot().model_name + "），稍等几秒…\n"
-            "（双击我聊天，Ctrl+C 复制文字我会自动感知，也可以拖我乱扔）",
-            "⚡ NPU · 预热中",
-            true);
-        bubble_.follow_anchor(slime_.pet_body_screen_rect());
 
-        brain_->start();
+        if (models.empty()) {
+            // Auto-download default Qwen3-8B NPU model directly inside the exe (resumable, China mirror default!)
+            slime_.set_thinking(true);
+            chat_.set_status("下载模型中...", true);
+            tray_.set_tooltip("硅宝 · 正在自动下载 Qwen3-8B 模型...");
+            bubble_.show_message(
+                std::string("未检测到本地大模型，正在通过国内镜像自动为你下载 ") + kDefaultModelName +
+                "（约 4.5 GB，支持断点续传）…\n下载完成后会自动加载到 Intel AI Boost NPU！",
+                "⬇ 自动下载模型",
+                true);
+            bubble_.follow_anchor(slime_.pet_body_screen_rect());
+            model_downloader_->start_download(kDefaultModelName);
+        } else {
+            bubble_.show_message(
+                "正在往你的 Intel AI Boost NPU 里塞大脑（" + brain_->snapshot().model_name + "），稍等几秒…\n"
+                "（双击我聊天，Ctrl+C 复制文字我会自动感知，也可以拖我乱扔）",
+                "⚡ NPU · 预热中",
+                true);
+            bubble_.follow_anchor(slime_.pet_body_screen_rect());
+            brain_->start();
+        }
         return true;
     }
 
@@ -200,6 +216,10 @@ public:
                 RemoveClipboardFormatListener(ctrl_hwnd_);
                 clipboard_listener_ok_ = false;
             }
+        }
+        if (model_downloader_) {
+            model_downloader_->cancel();
+            model_downloader_.reset();
         }
         if (updater_) {
             updater_->cancel();
@@ -330,6 +350,16 @@ private:
             case WM_APP_UPDATE_READY: {
                 std::unique_ptr<UpdateReadyMsg> m(reinterpret_cast<UpdateReadyMsg*>(lparam));
                 if (m) on_update_ready(*m);
+                return 0;
+            }
+            case WM_APP_MODEL_PROGRESS: {
+                std::unique_ptr<ModelDownloadProgressMsg> m(reinterpret_cast<ModelDownloadProgressMsg*>(lparam));
+                if (m) on_model_download_progress(*m);
+                return 0;
+            }
+            case WM_APP_MODEL_FINISHED: {
+                std::unique_ptr<ModelDownloadFinishedMsg> m(reinterpret_cast<ModelDownloadFinishedMsg*>(lparam));
+                if (m) on_model_download_finished(*m);
                 return 0;
             }
 
@@ -783,6 +813,67 @@ private:
         storage_.save_stats(stats_);
     }
 
+    // ── Built-in Resumable Model Downloader Callbacks ────────────────────
+
+    void on_model_download_progress(const ModelDownloadProgressMsg& m) {
+        double done_gb = static_cast<double>(m.downloaded_bytes) / (1024.0 * 1024.0 * 1024.0);
+        double tot_gb = static_cast<double>(m.total_bytes) / (1024.0 * 1024.0 * 1024.0);
+        int pct = (m.total_bytes > 0)
+            ? static_cast<int>(std::min<uint64_t>(100, m.downloaded_bytes * 100 / m.total_bytes))
+            : 0;
+
+        char badge[96];
+        std::snprintf(badge, sizeof(badge), "⬇ 下载大脑 · %d%% (%d/%d)", pct, m.file_index, m.total_files);
+
+        char body[256];
+        if (m.speed_mbps > 0.05) {
+            std::snprintf(body, sizeof(body),
+                          "正在下载 %s\n当前：%s\n进度：%.2f / %.2f GB · %.1f MB/s（支持断点续传）",
+                          m.model_name.c_str(), m.current_file.c_str(), done_gb, tot_gb, m.speed_mbps);
+        } else {
+            std::snprintf(body, sizeof(body),
+                          "正在下载 %s\n当前：%s\n进度：%.2f / %.2f GB（支持断点续传）",
+                          m.model_name.c_str(), m.current_file.c_str(), done_gb, tot_gb);
+        }
+
+        bubble_.set_accent(0x22D3EE);
+        bubble_.show_message(body, badge, true);
+        bubble_.follow_anchor(slime_.pet_body_screen_rect());
+
+        char st_buf[64];
+        std::snprintf(st_buf, sizeof(st_buf), "下载模型 %d%%", pct);
+        chat_.set_status(st_buf, true);
+        tray_.set_tooltip(std::string("硅宝 · ") + st_buf);
+    }
+
+    void on_model_download_finished(const ModelDownloadFinishedMsg& m) {
+        if (!m.ok) {
+            slime_.set_thinking(false);
+            slime_.set_temp_mood(Mood::Dizzy, 6.0);
+            chat_.set_status("模型下载失败", false);
+            bubble_.set_accent(0xEF4444);
+            bubble_.show_message(
+                "自动下载模型失败：" + m.error + "\n（已保存断点，检查网络后重新打开硅宝即可继续下载）",
+                "⚠ 模型下载中断", false, 15000);
+            bubble_.follow_anchor(slime_.pet_body_screen_rect());
+            return;
+        }
+
+        slime_.set_temp_mood(Mood::Happy, 3.0);
+        slime_.spawn_particles("bolt", 6);
+        auto models = brain_->refresh_available_models();
+        dashboard_.set_available_models(models);
+        stats_.preferred_model = m.model_name;
+        save_state();
+
+        bubble_.set_accent(0x22D3EE);
+        bubble_.show_message(
+            "模型 " + m.model_name + " 下载完成！\n正在往 Intel AI Boost NPU 编译加载，首次约需 30~60 秒…",
+            "⚡ NPU · 编译加载中", true);
+        bubble_.follow_anchor(slime_.pet_body_screen_rect());
+        brain_->switch_model(m.model_name);
+    }
+
     // ── 1-Click Incremental Self-Updater ─────────────────────────────────
 
     void on_update_button_clicked() {
@@ -860,7 +951,11 @@ private:
             return;
         }
 
-        // Cleanly persist SQLite WAL, stop NPU worker, release mutex, swap exe, and restart!
+        // Cleanly cancel downloads, persist SQLite WAL, stop NPU worker, release mutex, swap exe, and restart!
+        if (model_downloader_) {
+            model_downloader_->cancel();
+            model_downloader_.reset();
+        }
         save_state();
         if (brain_) {
             auto t = brain_->snapshot();
@@ -906,6 +1001,7 @@ private:
     ClipboardNotice last_clip_notice_;
     std::unique_ptr<NPUBrain> brain_;
     std::unique_ptr<AppUpdater> updater_;
+    std::unique_ptr<ModelDownloader> model_downloader_;
 
     bool pending_update_available_ = false;
     std::string pending_update_version_;

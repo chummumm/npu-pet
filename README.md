@@ -19,18 +19,13 @@
 
 ---
 
-## 快速使用（免安装）
+## 快速使用（真·开箱即用）
 
-1. 前往 [Releases](https://github.com/chummumm/npu-pet/releases) 下载 64 位免安装压缩包并解压（例如 `D:\硅宝\`）。
-2. 在解压目录打开 PowerShell，下载 Intel NPU 优化模型（默认走国内镜像 `hf-mirror.com` 下载 `OpenVINO/Qwen3-8B-int4-cw-ov`，约 4.5 GB）：
-   ```powershell
-   .\download_model.ps1
-   # 或选择更轻量的 4B 模型（约 2.2 GB）：
-   .\download_model.ps1 -Model Qwen3-4B-int4-ov
-   # 如需走 HuggingFace 官方源，加 -Official：
-   .\download_model.ps1 -Official
-   ```
-3. 双击 `硅宝.exe` 启动。首次加载模型到 NPU 时会编译缓存到目录内 `npu_cache/`（约 30~60 秒），之后再次启动只需数秒。
+1. 前往 [Releases](https://github.com/chummumm/npu-pet/releases) 下载 `guibao-win64-portable.zip` 并解压（例如 `D:\硅宝\`）。
+2. **直接双击 `硅宝.exe`**：
+   - 无需命令行、无需脚本：若 `models/` 下未检测到本地模型，程序内置的 WinHTTP 下载器会**自动通过国内镜像（`hf-mirror.com`，失败自动切回官方源）断点续传下载** `OpenVINO/Qwen3-8B-int4-cw-ov`（约 4.5 GB），并在桌宠气泡上实时展示进度与网速；下载中途退出下次打开自动从断点继续。
+   - 下载完成后自动加载到 Intel AI Boost NPU（首次编译缓存到 `npu_cache/` 约 30~60 秒，之后启动秒开）。
+   - 已有旧版（v1.1.0+）的用户无需再下整包，直接在仪表盘点击右上角 **「检查更新」** 即可一键增量升级！
 
 ---
 
@@ -78,24 +73,27 @@ bash native-win/package_portable.sh
 
 ```text
 ├── guibao.ico                 # 应用图标
-├── download_model.ps1         # Windows 一键下载 OpenVINO 模型脚本
 ├── native-win/
 │   ├── CMakeLists.txt         # Windows MSVC 构建配置
 │   ├── build.sh               # Linux clang-cl x64 交叉编译脚本
 │   ├── package_portable.sh    # 64 位便携包组装脚本
 │   ├── app.manifest           # Per-Monitor V2 DPI + UTF-8 清单
 │   ├── app.rc                 # 图标与清单资源
+│   ├── third_party/sqlite/    # 内嵌 SQLite3 源码
 │   └── src/
-│       ├── main.cpp           # Win32 控制器、系统托盘与 WM_CLIPBOARDUPDATE 调度
+│       ├── main.cpp           # Win32 控制器、系统托盘与事件调度
 │       ├── npu_brain.*        # 动态加载 OpenVINO GenAI C API 引擎与遥测
+│       ├── model_downloader.* # 内置 WinHTTP 断点续传自动下载模型（默认国内镜像）
+│       ├── updater.*          # 原生 WinHTTP 一键增量热更新
+│       ├── storage.*          # SQLite3 持久化（状态、设置、聊天历史、算力统计）
 │       ├── slime_window.*     # 60fps Direct2D 流体史莱姆与物理引擎
 │       ├── speech_bubble.*    # 透明玻璃气泡与剪贴板一键动作胶囊
 │       ├── chat_panel.*       # Direct2D 聊天室 + 原生中文 IME 输入
 │       ├── dashboard_panel.*  # NPU 算力波形仪表盘与养宠/设置面板
 │       ├── clipboard_watcher.*# 剪贴板变化去重、分类与敏感信息过滤
-│       ├── window_watcher.*   # 前台窗口观察（Win32 API）
+│       ├── window_watcher.*   # 前台/Z-Order 窗口观察（Win32 + DWMWA_CLOAKED）
 │       ├── tray_icon.*        # 极简 4 项系统托盘
-│       ├── pet_state.*        # 状态机与 JSON 持久化
+│       ├── pet_state.*        # 状态机与兼容迁移
 │       └── d2d_utils.*        # Direct2D/DirectWrite 与 LayeredWindow 封装
 └── LICENSE                    # MIT License
 ```

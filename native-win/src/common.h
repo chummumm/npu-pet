@@ -15,9 +15,11 @@
 namespace guibao {
 
 // App metadata & version (used for GitHub 1-click incremental updates)
-constexpr const char* kAppVersion = "1.1.0";
+constexpr const char* kAppVersion = "1.2.0";
 constexpr const char* kGithubRepo = "chummumm/npu-pet";
 constexpr const char* kUpdateAssetName = "guibao-x64.exe";
+constexpr const char* kDefaultModelName = "Qwen3-8B-int4-cw-ov";
+constexpr const char* kDefaultModelRepo = "OpenVINO/Qwen3-8B-int4-cw-ov";
 
 // Resource IDs
 constexpr UINT IDI_APP_ICON = 101;
@@ -33,6 +35,8 @@ constexpr UINT WM_APP_GEN_FINISHED    = WM_APP + 7;
 constexpr UINT WM_APP_UPDATE_CHECKED  = WM_APP + 8;
 constexpr UINT WM_APP_UPDATE_PROGRESS = WM_APP + 9;
 constexpr UINT WM_APP_UPDATE_READY    = WM_APP + 10;
+constexpr UINT WM_APP_MODEL_PROGRESS  = WM_APP + 11;
+constexpr UINT WM_APP_MODEL_FINISHED  = WM_APP + 12;
 
 // String conversion helpers (UTF-8 <-> UTF-16)
 inline std::wstring utf8_to_wide(const std::string& s) {
