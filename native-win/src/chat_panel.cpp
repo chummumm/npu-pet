@@ -173,6 +173,15 @@ void ChatPanel::hide() {
     if (hwnd_) ShowWindow(hwnd_, SW_HIDE);
 }
 
+void ChatPanel::load_history(const std::vector<ChatMessage>& msgs) {
+    messages_ = msgs;
+    if (messages_.size() > 60) {
+        messages_.erase(messages_.begin(), messages_.begin() + static_cast<ptrdiff_t>(messages_.size() - 60));
+    }
+    auto_scroll_ = true;
+    if (is_visible()) InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
 void ChatPanel::append_user(const std::string& text) {
     messages_.push_back({true, "", text, ""});
     if (messages_.size() > 60) messages_.erase(messages_.begin());

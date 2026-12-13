@@ -9,6 +9,16 @@ OV_SDK="${OV_SDK_DIR:-$ROOT/.sdk/openvino_genai_windows_2026.5.1.0_x86_64/runtim
 
 mkdir -p "$BUILD_DIR"
 
+COMMON_INC=(
+  /imsvc "$XWIN/crt/include"
+  /imsvc "$XWIN/sdk/include/ucrt"
+  /imsvc "$XWIN/sdk/include/um"
+  /imsvc "$XWIN/sdk/include/shared"
+  /I "$OV_SDK/include"
+  /I "$SRC_DIR/src"
+  /I "$SRC_DIR/third_party/sqlite"
+)
+
 CXXFLAGS=(
   -m64
   /std:c++20
@@ -22,16 +32,27 @@ CXXFLAGS=(
   /DNOMINMAX
   /DWINVER=0x0A00
   /D_WIN32_WINNT=0x0A00
-  /imsvc "$XWIN/crt/include"
-  /imsvc "$XWIN/sdk/include/ucrt"
-  /imsvc "$XWIN/sdk/include/um"
-  /imsvc "$XWIN/sdk/include/shared"
-  /I "$OV_SDK/include"
-  /I "$SRC_DIR/src"
+  "${COMMON_INC[@]}"
 )
+
+# Compile embedded SQLite3 amalgamation once (cached in build-x64/sqlite3.obj)
+SQLITE_OBJ="$BUILD_DIR/sqlite3.obj"
+if [ ! -f "$SQLITE_OBJ" ] || [ "$SRC_DIR/third_party/sqlite/sqlite3.c" -nt "$SQLITE_OBJ" ]; then
+  echo "  [CC]  third_party/sqlite/sqlite3.c"
+  clang-cl -m64 /O2 /MT /W0 \
+    /DSQLITE_THREADSAFE=1 \
+    /DSQLITE_OMIT_LOAD_EXTENSION=1 \
+    /DSQLITE_ENABLE_FTS5=0 \
+    /DWINVER=0x0A00 \
+    /D_WIN32_WINNT=0x0A00 \
+    "${COMMON_INC[@]}" \
+    /c "$SRC_DIR/third_party/sqlite/sqlite3.c" "/Fo:$SQLITE_OBJ"
+fi
 
 SOURCES=(
   pet_state.cpp
+  storage.cpp
+  updater.cpp
   window_watcher.cpp
   clipboard_watcher.cpp
   npu_brain.cpp
@@ -44,7 +65,7 @@ SOURCES=(
   main.cpp
 )
 
-OBJS=()
+OBJS=("$SQLITE_OBJ")
 echo "==> Compiling 64-bit native Windows C++20 sources..."
 for s in "${SOURCES[@]}"; do
   obj="$BUILD_DIR/${s%.cpp}.obj"
@@ -69,7 +90,7 @@ lld-link \
   /LIBPATH:"$XWIN/sdk/lib/um/x86_64" \
   "${OBJS[@]}" \
   "$BUILD_DIR/app.res.obj" \
-  user32.lib gdi32.lib d2d1.lib dwrite.lib dwmapi.lib shell32.lib ole32.lib advapi32.lib \
+  user32.lib gdi32.lib d2d1.lib dwrite.lib dwmapi.lib shell32.lib ole32.lib advapi32.lib winhttp.lib \
   /OUT:"$BUILD_DIR/硅宝.exe"
 
 ls -lh "$BUILD_DIR/硅宝.exe"

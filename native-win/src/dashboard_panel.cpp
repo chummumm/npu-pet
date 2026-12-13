@@ -66,6 +66,7 @@ void DashboardPanel::destroy() {
 
 void DashboardPanel::init_layout() {
     items_.clear();
+    items_.push_back({"update_app", "🔄 检查更新", D2D1::RectF(kDipW - 146.0f, 13.0f, kDipW - 46.0f, 37.0f), false, false});
     items_.push_back({"close", "✕", D2D1::RectF(kDipW - 40.0f, 12.0f, kDipW - 14.0f, 38.0f), false, false});
 
     // Model switch button
@@ -122,6 +123,12 @@ void DashboardPanel::hide() {
 
 void DashboardPanel::set_available_models(const std::vector<std::string>& models) {
     models_ = models;
+    if (is_visible()) InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void DashboardPanel::set_update_button_state(const std::string& label, bool highlight) {
+    update_btn_label_ = label;
+    update_btn_highlight_ = highlight;
     if (is_visible()) InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
@@ -186,7 +193,7 @@ void DashboardPanel::render() {
         solid(0x2A2E4D), 1.5f);
 
     // Header
-    draw_text("⚡ Intel AI Boost · NPU 仪表盘", title_fmt_.Get(), D2D1::RectF(16.0f, 12.0f, kDipW - 50.0f, 38.0f), 0xF8FAFC);
+    draw_text(std::string("⚡ 硅宝 NPU · v") + kAppVersion, title_fmt_.Get(), D2D1::RectF(16.0f, 12.0f, kDipW - 152.0f, 38.0f), 0xF8FAFC);
 
     // Device & model subtitle
     std::string dev_line = telemetry_.active_device + " · " + truncate_utf8_chars(telemetry_.model_name, 26);
@@ -341,7 +348,10 @@ void DashboardPanel::render() {
                       hov ? 0xF8FAFC : 0xCBD5E1);
         } else {
             std::string label = item.label;
-            if (item.id == "interval_cycle") {
+            bool is_update_hi = (item.id == "update_app" && update_btn_highlight_);
+            if (item.id == "update_app") {
+                label = update_btn_label_;
+            } else if (item.id == "interval_cycle") {
                 if (stats_.watcher_interval_sec <= 55) label = "每 50 秒";
                 else if (stats_.watcher_interval_sec <= 120) label = "每 90 秒";
                 else label = "每 3 分钟";
@@ -349,9 +359,13 @@ void DashboardPanel::render() {
                 label = "单模型";
             }
 
-            uint32_t bg = item.primary ? (hov ? 0x6366F1 : 0x4F46E5) : (hov ? 0x252C4E : 0x1B2038);
-            uint32_t bd = item.primary ? 0x818CF8 : (hov ? 0x6366F1 : 0x2D3559);
-            uint32_t fg = item.primary ? 0xFFFFFF : 0xE2E8F0;
+            uint32_t bg = is_update_hi ? (hov ? 0x0891B2 : 0x0E7490)
+                        : item.primary ? (hov ? 0x6366F1 : 0x4F46E5)
+                                       : (hov ? 0x252C4E : 0x1B2038);
+            uint32_t bd = is_update_hi ? 0x22D3EE
+                        : item.primary ? 0x818CF8
+                                       : (hov ? 0x6366F1 : 0x2D3559);
+            uint32_t fg = (item.primary || is_update_hi) ? 0xFFFFFF : 0xE2E8F0;
 
             D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(item.rect, 9.0f, 9.0f);
             rt_->FillRoundedRectangle(rr, solid(bg));
@@ -439,6 +453,7 @@ LRESULT DashboardPanel::handle_msg(UINT msg, WPARAM wparam, LPARAM lparam) {
             for (const auto& item : items_) {
                 if (x >= item.rect.left && x <= item.rect.right && y >= item.rect.top && y <= item.rect.bottom) {
                     if (item.id == "close") hide();
+                    else if (item.id == "update_app" && cb_.on_update_clicked) cb_.on_update_clicked();
                     else if (item.id == "feed_candy" && cb_.on_feed_pet) cb_.on_feed_pet("算力软糖");
                     else if (item.id == "feed_coffee" && cb_.on_feed_pet) cb_.on_feed_pet("续命冰美式");
                     else if (item.id == "feed_cookie" && cb_.on_feed_pet) cb_.on_feed_pet("野生Bug饼干");

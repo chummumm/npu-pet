@@ -7,7 +7,9 @@
 #include "pet_state.h"
 #include "slime_window.h"
 #include "speech_bubble.h"
+#include "storage.h"
 #include "tray_icon.h"
+#include "updater.h"
 #include "window_watcher.h"
 
 #include <objbase.h>
@@ -27,6 +29,7 @@ constexpr wchar_t kCtrlClassName[] = L"GuiBaoControllerMsgClass";
 constexpr UINT_PTR kTimerTelemetry = 10;
 constexpr UINT_PTR kTimerDecay = 11;
 constexpr UINT_PTR kTimerWatch = 12;
+constexpr UINT_PTR kTimerStartupUpdateCheck = 13;
 
 const char* kInstantPokeLines[] = {
     "戳什么戳，当我是解压史莱姆呢？",
@@ -50,10 +53,10 @@ const char* kInstantThrowLines[] = {
 
 class AppController {
 public:
-    AppController(HINSTANCE hinst, std::wstring app_dir)
+    AppController(HINSTANCE hinst, std::wstring app_dir, HANDLE* mutex_ptr)
         : hinst_(hinst),
           app_dir_(std::move(app_dir)),
-          state_file_(app_dir_ + L"\\pet_state.json"),
+          mutex_ptr_(mutex_ptr),
           own_pid_(GetCurrentProcessId()),
           rng_(std::random_device{}()) {}
 
@@ -62,7 +65,8 @@ public:
     }
 
     bool init() {
-        stats_ = load_pet_stats(state_file_);
+        storage_.open(app_dir_);
+        stats_ = storage_.load_stats();
 
         // Hidden message-only / controller window for Tray + Clipboard Listener + Brain IPC
         WNDCLASSEXW wc{};
@@ -102,8 +106,22 @@ public:
         ccb.on_observe_now = [this] { observe_window(true); };
         ccb.on_clear_history = [this] {
             if (brain_) brain_->clear_memory();
+            storage_.clear_chat_messages();
         };
         if (!chat_.create(hinst_, std::move(ccb))) return false;
+
+        // Restore persistent chat history from SQLite guibao.db
+        {
+            auto stored_msgs = storage_.load_recent_chat_messages(40);
+            std::vector<ChatMessage> ui_msgs;
+            ui_msgs.reserve(stored_msgs.size());
+            for (const auto& sm : stored_msgs) {
+                ui_msgs.push_back({sm.is_user, sm.tag, sm.text, sm.meta});
+            }
+            if (!ui_msgs.empty()) {
+                chat_.load_history(ui_msgs);
+            }
+        }
 
         DashboardCallbacks dcb;
         dcb.on_feed_pet = [this](const std::string& snack) { on_feed(snack); };
@@ -112,33 +130,40 @@ public:
         dcb.on_run_benchmark = [this] { on_benchmark(); };
         dcb.on_watcher_toggled = [this](bool en) {
             stats_.watcher_enabled = en;
-            save_pet_stats(stats_, state_file_);
+            save_state();
         };
         dcb.on_watcher_interval_changed = [this](int sec) {
             stats_.watcher_interval_sec = sec;
             SetTimer(ctrl_hwnd_, kTimerWatch, static_cast<UINT>(std::max(20, sec) * 1000), nullptr);
-            save_pet_stats(stats_, state_file_);
+            save_state();
         };
         dcb.on_gravity_toggled = [this](bool en) {
             stats_.gravity_enabled = en;
             slime_.set_gravity(en);
-            save_pet_stats(stats_, state_file_);
+            save_state();
         };
         dcb.on_clipboard_watch_toggled = [this](bool en) {
             stats_.clipboard_watch_enabled = en;
-            save_pet_stats(stats_, state_file_);
+            save_state();
         };
         dcb.on_clipboard_auto_toggled = [this](bool en) {
             stats_.clipboard_auto_reply = en;
-            save_pet_stats(stats_, state_file_);
+            save_state();
         };
         dcb.on_model_selected = [this](const std::string& model) { on_switch_model(model); };
+        dcb.on_update_clicked = [this] { on_update_button_clicked(); };
         if (!dashboard_.create(hinst_, std::move(dcb))) return false;
 
         tray_.create(ctrl_hwnd_, hinst_);
+        updater_ = std::make_unique<AppUpdater>(ctrl_hwnd_, app_dir_);
 
-        // Initialize native 64-bit OpenVINO GenAI NPU brain
+        // Initialize native 64-bit OpenVINO GenAI NPU brain & restore persisted memory + telemetry
         brain_ = std::make_unique<NPUBrain>(ctrl_hwnd_, app_dir_, stats_.preferred_model);
+        brain_->restore_memory(storage_.load_recent_memory_pairs(8));
+        {
+            auto tel = storage_.load_telemetry();
+            brain_->restore_telemetry(tel.total_tokens, tel.total_requests, tel.last_tps, tel.last_ttft_ms);
+        }
         auto models = brain_->available_models();
         dashboard_.set_available_models(models);
         if (!models.empty() && stats_.preferred_model.empty()) {
@@ -149,6 +174,7 @@ public:
         SetTimer(ctrl_hwnd_, kTimerTelemetry, 350, nullptr);
         SetTimer(ctrl_hwnd_, kTimerDecay, 15000, nullptr);
         SetTimer(ctrl_hwnd_, kTimerWatch, static_cast<UINT>(std::max(20, stats_.watcher_interval_sec) * 1000), nullptr);
+        SetTimer(ctrl_hwnd_, kTimerStartupUpdateCheck, 4500, nullptr);
 
         // Show slime immediately (<50ms cold start!)
         slime_.show();
@@ -169,16 +195,24 @@ public:
             KillTimer(ctrl_hwnd_, kTimerTelemetry);
             KillTimer(ctrl_hwnd_, kTimerDecay);
             KillTimer(ctrl_hwnd_, kTimerWatch);
+            KillTimer(ctrl_hwnd_, kTimerStartupUpdateCheck);
             if (clipboard_listener_ok_) {
                 RemoveClipboardFormatListener(ctrl_hwnd_);
                 clipboard_listener_ok_ = false;
             }
         }
-        save_pet_stats(stats_, state_file_);
+        if (updater_) {
+            updater_->cancel();
+            updater_.reset();
+        }
+        save_state();
         if (brain_) {
+            auto t = brain_->snapshot();
+            storage_.save_telemetry({t.total_tokens, t.total_requests, t.last_tps, t.last_ttft_ms});
             brain_->stop();
             brain_.reset();
         }
+        storage_.close();
         tray_.destroy();
         dashboard_.destroy();
         chat_.destroy();
@@ -247,6 +281,10 @@ private:
                 if (wparam == kTimerTelemetry) refresh_telemetry();
                 else if (wparam == kTimerDecay) tick_vitals();
                 else if (wparam == kTimerWatch) auto_observe_window();
+                else if (wparam == kTimerStartupUpdateCheck) {
+                    KillTimer(ctrl_hwnd_, kTimerStartupUpdateCheck);
+                    if (updater_) updater_->check_for_updates_async(true);
+                }
                 return 0;
 
             case WM_APP_BRAIN_READY: {
@@ -277,6 +315,21 @@ private:
             case WM_APP_GEN_FINISHED: {
                 std::unique_ptr<GenFinishedMsg> m(reinterpret_cast<GenFinishedMsg*>(lparam));
                 if (m) on_gen_finished(*m);
+                return 0;
+            }
+            case WM_APP_UPDATE_CHECKED: {
+                std::unique_ptr<UpdateCheckMsg> m(reinterpret_cast<UpdateCheckMsg*>(lparam));
+                if (m) on_update_checked(*m);
+                return 0;
+            }
+            case WM_APP_UPDATE_PROGRESS: {
+                std::unique_ptr<UpdateProgressMsg> m(reinterpret_cast<UpdateProgressMsg*>(lparam));
+                if (m) on_update_progress(*m);
+                return 0;
+            }
+            case WM_APP_UPDATE_READY: {
+                std::unique_ptr<UpdateReadyMsg> m(reinterpret_cast<UpdateReadyMsg*>(lparam));
+                if (m) on_update_ready(*m);
                 return 0;
             }
 
@@ -403,8 +456,9 @@ private:
             user_preview = "🌐 [翻译剪贴板] " + truncate_utf8_chars(snippet, 56);
         }
 
-        // Always record clipboard requests in ChatPanel so long explanations can be read in full anytime
+        // Always record clipboard requests in ChatPanel & SQLite so long explanations can be read in full anytime
         chat_.append_user(user_preview);
+        storage_.append_chat_message({true, "", user_preview, "", false});
 
         BrainRequest req;
         req.kind = "clipboard";
@@ -495,6 +549,13 @@ private:
 
         if (m.req.show_in_chat) {
             chat_.finish_pet_stream(m.final_text, meta);
+            if (!m.final_text.empty() && m.metrics.error.empty()) {
+                storage_.append_chat_message({false, m.req.display_tag, m.final_text, meta, m.req.remember});
+            }
+        }
+        if (brain_) {
+            auto t = brain_->snapshot();
+            storage_.save_telemetry({t.total_tokens, t.total_requests, t.last_tps, t.last_ttft_ms});
         }
         if (m.req.show_in_bubble) {
             char badge[96];
@@ -511,7 +572,7 @@ private:
         stats_.interactions += 1;
         stats_.mood = std::min(100.0, stats_.mood + 1.5);
         stats_.affection = std::min(100.0, stats_.affection + 0.6);
-        save_pet_stats(stats_, state_file_);
+        save_state();
 
         ULONGLONG now = GetTickCount64();
         if (brain_ && brain_->is_ready() && !brain_->is_busy() && (now - last_poke_ai_ms_ > 18000)) {
@@ -535,7 +596,7 @@ private:
         stats_.interactions += 1;
         stats_.mood = std::min(100.0, stats_.mood + 6.0);
         stats_.affection = std::min(100.0, stats_.affection + 3.0);
-        save_pet_stats(stats_, state_file_);
+        save_state();
 
         if (brain_ && brain_->is_ready() && !brain_->is_busy()) {
             BrainRequest req;
@@ -562,7 +623,7 @@ private:
 
     void on_thrown_hard(float speed) {
         stats_.mood = std::max(0.0, stats_.mood - 4.0);
-        save_pet_stats(stats_, state_file_);
+        save_state();
 
         if (brain_ && brain_->is_ready() && !brain_->is_busy()) {
             BrainRequest req;
@@ -591,7 +652,7 @@ private:
             stats_.hunger += 18; stats_.mood += 12; stats_.affection += 3.0;
         }
         stats_.clamp();
-        save_pet_stats(stats_, state_file_);
+        save_state();
 
         slime_.set_temp_mood(Mood::Happy, 4.2);
         slime_.trigger_jiggle(0.32f);
@@ -616,10 +677,11 @@ private:
 
     void on_user_chat(const std::string& text) {
         chat_.append_user(text);
+        storage_.append_chat_message({true, "", text, "", true});
         stats_.interactions += 1;
         stats_.mood = std::min(100.0, stats_.mood + 2.0);
         stats_.affection = std::min(100.0, stats_.affection + 1.2);
-        save_pet_stats(stats_, state_file_);
+        save_state();
 
         if (!brain_ || !brain_->is_ready()) {
             chat_.finish_pet_stream("别急嘛，我的 NPU 大脑还在编译预热，再等几秒钟！");
@@ -699,7 +761,7 @@ private:
     void on_switch_model(const std::string& model_name) {
         if (!brain_) return;
         stats_.preferred_model = model_name;
-        save_pet_stats(stats_, state_file_);
+        save_state();
         bubble_.set_accent(0x22D3EE);
         bubble_.show_message("正在切换大脑到 " + model_name + "，稍等片刻…", "⚡ 切换模型", true);
         bubble_.follow_anchor(slime_.pet_body_screen_rect());
@@ -709,7 +771,7 @@ private:
     void tick_vitals() {
         stats_.decay(15.0);
         slime_.set_base_mood(stats_.base_expression());
-        save_pet_stats(stats_, state_file_);
+        save_state();
     }
 
     void refresh_telemetry() {
@@ -717,14 +779,123 @@ private:
         dashboard_.update_telemetry(brain_->snapshot(), stats_, slime_.active_mood());
     }
 
+    void save_state() {
+        storage_.save_stats(stats_);
+    }
+
+    // ── 1-Click Incremental Self-Updater ─────────────────────────────────
+
+    void on_update_button_clicked() {
+        if (!updater_ || updater_->is_busy()) return;
+        if (pending_update_available_ && !pending_update_url_.empty()) {
+            dashboard_.set_update_button_state("下载中...", true);
+            bubble_.set_accent(0x22D3EE);
+            bubble_.show_message(
+                "正在增量下载新版 " + pending_update_version_ + "（仅主程序约 1 MB，不动模型和运行库）…",
+                "⬆ 一键更新", true);
+            bubble_.follow_anchor(slime_.pet_body_screen_rect());
+            updater_->download_update_async(pending_update_url_, pending_update_version_, pending_update_size_);
+        } else {
+            dashboard_.set_update_button_state("检查中...", false);
+            updater_->check_for_updates_async(false);
+        }
+    }
+
+    void on_update_checked(const UpdateCheckMsg& m) {
+        if (!m.ok) {
+            dashboard_.set_update_button_state("🔄 检查更新", false);
+            if (!m.silent) {
+                bubble_.set_accent(0xF59E0B);
+                bubble_.show_message("检查更新失败：" + m.error, "⚠ 更新检查", false, 5000);
+                bubble_.follow_anchor(slime_.pet_body_screen_rect());
+            }
+            return;
+        }
+
+        if (m.has_update) {
+            pending_update_available_ = true;
+            pending_update_version_ = m.latest_version;
+            pending_update_url_ = m.download_url;
+            pending_update_size_ = m.asset_size;
+            dashboard_.set_update_button_state("⬆ 更新 " + m.latest_version, true);
+
+            if (!m.silent) {
+                // User manually clicked Check Update -> immediately start downloading incremental exe!
+                on_update_button_clicked();
+            } else {
+                bubble_.set_accent(0x22D3EE);
+                bubble_.show_message(
+                    "发现新版本 " + m.latest_version + "！打开仪表盘点右上角「更新」即可 1 秒增量升级（仅 ~1 MB）。",
+                    "✨ 发现新版本", false, 7000);
+                bubble_.follow_anchor(slime_.pet_body_screen_rect());
+            }
+        } else {
+            pending_update_available_ = false;
+            dashboard_.set_update_button_state("✓ 已是最新", false);
+            if (!m.silent) {
+                bubble_.set_accent(0x10B981);
+                bubble_.show_message("当前 v" + std::string(kAppVersion) + " 已经是最新版本啦！", "✓ 检查更新", false, 4500);
+                bubble_.follow_anchor(slime_.pet_body_screen_rect());
+            }
+        }
+    }
+
+    void on_update_progress(const UpdateProgressMsg& m) {
+        if (m.total > 0) {
+            int pct = static_cast<int>(std::min<uint64_t>(100, m.downloaded * 100 / m.total));
+            dashboard_.set_update_button_state("更新 " + std::to_string(pct) + "%", true);
+        } else {
+            dashboard_.set_update_button_state("下载中...", true);
+        }
+        bubble_.show_message(m.status_text, "⬆ 一键更新", true);
+        bubble_.follow_anchor(slime_.pet_body_screen_rect());
+    }
+
+    void on_update_ready(const UpdateReadyMsg& m) {
+        if (!m.ok) {
+            dashboard_.set_update_button_state("⬆ 重试更新", true);
+            bubble_.set_accent(0xEF4444);
+            bubble_.show_message("更新下载失败：" + m.error, "⚠ 更新失败", false, 7000);
+            bubble_.follow_anchor(slime_.pet_body_screen_rect());
+            return;
+        }
+
+        // Cleanly persist SQLite WAL, stop NPU worker, release mutex, swap exe, and restart!
+        save_state();
+        if (brain_) {
+            auto t = brain_->snapshot();
+            storage_.save_telemetry({t.total_tokens, t.total_requests, t.last_tps, t.last_ttft_ms});
+            brain_->stop();
+            brain_.reset();
+        }
+        storage_.close();
+
+        if (mutex_ptr_ && *mutex_ptr_) {
+            CloseHandle(*mutex_ptr_);
+            *mutex_ptr_ = nullptr;
+        }
+
+        std::string err;
+        if (AppUpdater::swap_and_restart(m.new_exe_path, err)) {
+            PostQuitMessage(0);
+        } else {
+            storage_.open(app_dir_);
+            dashboard_.set_update_button_state("⬆ 重试更新", true);
+            bubble_.set_accent(0xEF4444);
+            bubble_.show_message("应用更新失败：" + err, "⚠ 更新失败", false, 9000);
+            bubble_.follow_anchor(slime_.pet_body_screen_rect());
+        }
+    }
+
     HINSTANCE hinst_ = nullptr;
     std::wstring app_dir_;
-    std::wstring state_file_;
+    HANDLE* mutex_ptr_ = nullptr;
     DWORD own_pid_ = 0;
 
     HWND ctrl_hwnd_ = nullptr;
     bool clipboard_listener_ok_ = false;
 
+    PetStorage storage_;
     PetStats stats_;
     SlimeWindow slime_;
     SpeechBubbleWindow bubble_;
@@ -734,6 +905,12 @@ private:
     ClipboardAnalyzer clip_analyzer_;
     ClipboardNotice last_clip_notice_;
     std::unique_ptr<NPUBrain> brain_;
+    std::unique_ptr<AppUpdater> updater_;
+
+    bool pending_update_available_ = false;
+    std::string pending_update_version_;
+    std::string pending_update_url_;
+    uint64_t pending_update_size_ = 0;
 
     std::string last_observed_key_;
     ULONGLONG last_observe_ms_ = 0;
@@ -747,6 +924,9 @@ private:
 }  // namespace guibao
 
 int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int) {
+    // Clean up leftover 硅宝.exe.old right after a seamless self-update
+    guibao::AppUpdater::cleanup_old_exe();
+
     // Single-instance mutex so user never accidentally runs two copies
     HANDLE h_mutex = CreateMutexW(nullptr, TRUE, L"Local\\GuiBaoNPUPetNative64Mutex");
     if (h_mutex && GetLastError() == ERROR_ALREADY_EXISTS) {
@@ -770,7 +950,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int) {
 
     int exit_code = 0;
     {
-        guibao::AppController controller(hinst, exe_dir);
+        guibao::AppController controller(hinst, exe_dir, &h_mutex);
         if (controller.init()) {
             MSG msg{};
             while (GetMessageW(&msg, nullptr, 0, 0) > 0) {

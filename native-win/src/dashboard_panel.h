@@ -23,6 +23,7 @@ struct DashboardCallbacks {
     std::function<void(bool enabled)> on_clipboard_watch_toggled;
     std::function<void(bool enabled)> on_clipboard_auto_toggled;
     std::function<void(const std::string& model_name)> on_model_selected;
+    std::function<void()> on_update_clicked;
 };
 
 class DashboardPanel {
@@ -42,6 +43,7 @@ public:
     HWND hwnd() const { return hwnd_; }
 
     void set_available_models(const std::vector<std::string>& models);
+    void set_update_button_state(const std::string& label, bool highlight);
     void update_telemetry(const BrainTelemetry& t, const PetStats& stats, Mood active_mood);
 
 private:
@@ -81,6 +83,8 @@ private:
     PetStats stats_;
     Mood active_mood_ = Mood::Smug;
     std::vector<std::string> models_;
+    std::string update_btn_label_ = "🔄 检查更新";
+    bool update_btn_highlight_ = false;
 
     std::deque<float> spark_samples_;
     float spark_peak_ = 20.0f;

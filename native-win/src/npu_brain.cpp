@@ -170,6 +170,22 @@ void NPUBrain::clear_memory() {
     history_.clear();
 }
 
+void NPUBrain::restore_memory(std::vector<std::pair<std::string, std::string>> pairs) {
+    std::lock_guard<std::mutex> lk(queue_mu_);
+    history_ = std::move(pairs);
+    if (history_.size() > 8) {
+        history_.erase(history_.begin(), history_.begin() + static_cast<ptrdiff_t>(history_.size() - 8));
+    }
+}
+
+void NPUBrain::restore_telemetry(int total_tokens, int total_requests, double last_tps, double last_ttft_ms) {
+    std::lock_guard<std::mutex> lk(state_mu_);
+    total_tokens_ = std::max(0, total_tokens);
+    total_requests_ = std::max(0, total_requests);
+    last_tps_ = std::max(0.0, last_tps);
+    last_ttft_ms_ = std::max(0.0, last_ttft_ms);
+}
+
 bool NPUBrain::submit(BrainRequest req) {
     if (!is_ready_.load()) return false;
     std::lock_guard<std::mutex> lk(queue_mu_);

@@ -16,6 +16,8 @@ native-win/build*/
 models/
 npu_cache/
 pet_state.json
+guibao.db
+guibao.db-*
 *.log
 
 # OS / Editor

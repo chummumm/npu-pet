@@ -39,6 +39,7 @@ public:
     bool is_visible() const { return hwnd_ && IsWindowVisible(hwnd_); }
     HWND hwnd() const { return hwnd_; }
 
+    void load_history(const std::vector<ChatMessage>& msgs);
     void append_user(const std::string& text);
     void start_pet_stream(const std::string& tag = "硅宝");
     void update_pet_stream(const std::string& full_text);

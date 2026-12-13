@@ -73,6 +73,8 @@ public:
     void start();
     void stop();
     void clear_memory();
+    void restore_memory(std::vector<std::pair<std::string, std::string>> pairs);
+    void restore_telemetry(int total_tokens, int total_requests, double last_tps, double last_ttft_ms);
     bool submit(BrainRequest req);
     void switch_model(const std::string& model_name);
 
