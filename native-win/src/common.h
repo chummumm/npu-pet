@@ -85,6 +85,63 @@ inline size_t utf8_char_count(const std::string& s) {
     return chars;
 }
 
+// Conservative token estimator for Qwen2.5/Qwen3 BPE tokenizer (safe upper bound for NPU static/dynamic windows).
+inline size_t estimate_tokens_utf8(const std::string& s) {
+    double est = 0.0;
+    size_t i = 0;
+    while (i < s.size()) {
+        unsigned char c = static_cast<unsigned char>(s[i]);
+        if (c < 0x80) {
+            if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) {
+                est += 0.45;
+            } else if (c >= '0' && c <= '9') {
+                est += 1.0;  // Qwen splits digits individually
+            } else if (c == ' ' || c == '\t') {
+                est += 0.25;
+            } else {
+                est += 0.85; // punctuation, code operators, newlines
+            }
+            ++i;
+        } else {
+            size_t step = 1;
+            if ((c & 0xE0) == 0xC0) step = 2;
+            else if ((c & 0xF0) == 0xE0) step = 3;
+            else if ((c & 0xF8) == 0xF0) step = 4;
+            i += (i + step <= s.size()) ? step : 1;
+            est += 1.0; // conservative for CJK/emoji
+        }
+    }
+    return static_cast<size_t>(est * 1.08) + 4;
+}
+
+// Keep head + tail when truncating long logs/code so root-cause error lines at the bottom are preserved.
+inline std::string truncate_head_tail_utf8(
+    const std::string& s,
+    size_t max_chars,
+    double head_ratio = 0.45,
+    const std::string& marker = "\n...（中间内容已省略）...\n") {
+    std::vector<size_t> offsets;
+    offsets.reserve(s.size() / 2 + 1);
+    for (size_t i = 0; i < s.size();) {
+        offsets.push_back(i);
+        unsigned char c = static_cast<unsigned char>(s[i]);
+        size_t step = 1;
+        if ((c & 0xE0) == 0xC0) step = 2;
+        else if ((c & 0xF0) == 0xE0) step = 3;
+        else if ((c & 0xF8) == 0xF0) step = 4;
+        if (i + step > s.size()) break;
+        i += step;
+    }
+    if (offsets.size() <= max_chars || max_chars < 20) {
+        return offsets.size() <= max_chars ? s : truncate_utf8_chars(s, max_chars);
+    }
+    size_t head_chars = static_cast<size_t>(static_cast<double>(max_chars) * head_ratio);
+    size_t tail_chars = max_chars - head_chars;
+    size_t head_end_byte = offsets[head_chars];
+    size_t tail_start_byte = offsets[offsets.size() - tail_chars];
+    return s.substr(0, head_end_byte) + marker + s.substr(tail_start_byte);
+}
+
 inline std::wstring get_exe_dir() {
     wchar_t buf[MAX_PATH * 4]{};
     DWORD len = GetModuleFileNameW(nullptr, buf, static_cast<DWORD>(std::size(buf)));

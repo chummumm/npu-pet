@@ -87,13 +87,18 @@ private:
     bool ensure_dlls_loaded(std::string& err_out);
     bool load_pipeline(const std::string& model_name, std::string& err_out);
     void unload_pipeline();
-    std::string build_chatml(const std::string& user_prompt, bool include_history) const;
+    std::string build_budgeted_chatml(
+        const std::string& user_prompt,
+        bool include_history,
+        size_t& out_est_tokens) const;
     void post_status(const std::string& text, bool busy);
 
     HWND notify_hwnd_ = nullptr;
     std::wstring app_dir_;
     std::string target_model_;
     bool is_qwen3_ = true;
+    size_t max_prompt_tokens_ = 2048;
+    size_t min_response_tokens_ = 512;
 
     mutable std::mutex state_mu_;
     std::string active_device_ = "NPU";
@@ -112,7 +117,7 @@ private:
     std::atomic<bool> stop_flag_{false};
     std::atomic<bool> cancel_current_{false};
 
-    std::mutex queue_mu_;
+    mutable std::mutex queue_mu_;
     std::condition_variable queue_cv_;
     std::deque<BrainRequest> queue_;
     std::string pending_model_switch_;

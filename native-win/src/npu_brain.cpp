@@ -396,17 +396,50 @@ bool NPUBrain::load_pipeline(const std::string& model_name, std::string& err_out
 
         ov_genai_llm_pipeline* pipe = nullptr;
         ov_status_e st = GENERAL_ERROR;
+        size_t loaded_max_prompt = 2048;
+        size_t loaded_min_resp = 512;
+
         if (dev == "NPU") {
-            // Note: property_args_size is total count of variadic args (3 pairs = 6 args)
+            // Tier 1: Dynamic chunked prefill + BEST_PERF + 2048/512 context (fast TTFT on short prompts, no truncation on long prompts)
             st = g_ov.pipe_create(
                 rel_model_path.c_str(),
                 "NPU",
-                6,
+                10,
                 &pipe,
                 "CACHE_DIR", rel_cache_dir.c_str(),
-                "MAX_PROMPT_LEN", "1024",
-                "MIN_RESPONSE_LEN", "192");
+                "MAX_PROMPT_LEN", "2048",
+                "MIN_RESPONSE_LEN", "512",
+                "PREFILL_HINT", "DYNAMIC",
+                "GENERATE_HINT", "BEST_PERF");
+
+            // Tier 2: Fallback if older NPU driver rejects PREFILL_HINT / GENERATE_HINT
+            if (st != OK || !pipe) {
+                st = g_ov.pipe_create(
+                    rel_model_path.c_str(),
+                    "NPU",
+                    6,
+                    &pipe,
+                    "CACHE_DIR", rel_cache_dir.c_str(),
+                    "MAX_PROMPT_LEN", "2048",
+                    "MIN_RESPONSE_LEN", "512");
+            }
+
+            // Tier 3: Conservative NPU window fallback for low-memory environments
+            if (st != OK || !pipe) {
+                loaded_max_prompt = 1024;
+                loaded_min_resp = 256;
+                st = g_ov.pipe_create(
+                    rel_model_path.c_str(),
+                    "NPU",
+                    6,
+                    &pipe,
+                    "CACHE_DIR", rel_cache_dir.c_str(),
+                    "MAX_PROMPT_LEN", "1024",
+                    "MIN_RESPONSE_LEN", "256");
+            }
         } else {
+            loaded_max_prompt = 4096;
+            loaded_min_resp = 512;
             st = g_ov.pipe_create(
                 rel_model_path.c_str(),
                 dev.c_str(),
@@ -417,6 +450,8 @@ bool NPUBrain::load_pipeline(const std::string& model_name, std::string& err_out
 
         if (st == OK && pipe) {
             ov_pipe_ = pipe;
+            max_prompt_tokens_ = loaded_max_prompt;
+            min_response_tokens_ = loaded_min_resp;
             {
                 std::lock_guard<std::mutex> lk(state_mu_);
                 active_device_ = dev;
@@ -444,34 +479,80 @@ bool NPUBrain::load_pipeline(const std::string& model_name, std::string& err_out
     return false;
 }
 
-std::string NPUBrain::build_chatml(const std::string& user_prompt, bool include_history) const {
+std::string NPUBrain::build_budgeted_chatml(
+    const std::string& user_prompt,
+    bool include_history,
+    size_t& out_est_tokens) const {
     SYSTEMTIME st{};
     GetLocalTime(&st);
     char time_buf[16];
     std::snprintf(time_buf, sizeof(time_buf), "%02d:%02d", st.wHour, st.wMinute);
 
-    std::string out;
-    out.reserve(2048);
-    out += "<|im_start|>system\n";
-    out += kSystemPrompt;
-    out += "\n当前本机时间：";
-    out += time_buf;
-    out += "。<|im_end|>\n";
+    std::string sys_part;
+    sys_part.reserve(640);
+    sys_part += "<|im_start|>system\n";
+    sys_part += kSystemPrompt;
+    sys_part += "\n当前本机时间：";
+    sys_part += time_buf;
+    sys_part += "。<|im_end|>\n";
 
-    if (include_history && !history_.empty()) {
-        size_t start_idx = history_.size() > 4 ? history_.size() - 4 : 0;
-        for (size_t i = start_idx; i < history_.size(); ++i) {
-            out += "<|im_start|>user\n" + history_[i].first + "<|im_end|>\n";
-            out += "<|im_start|>assistant\n" + history_[i].second + "<|im_end|>\n";
+    std::string tail_part = "<|im_start|>assistant\n";
+    if (is_qwen3_) {
+        // Disable Qwen3 reasoning monologue for instant, crisp desktop pet responses
+        tail_part += "<think>\n\n</think>\n\n";
+    }
+
+    // Reserve safety headroom below NPU MAX_PROMPT_LEN so tokenizer variance never triggers an NPU overflow
+    const size_t prompt_budget = (max_prompt_tokens_ > 192) ? (max_prompt_tokens_ - 160) : max_prompt_tokens_;
+    size_t base_tokens = estimate_tokens_utf8(sys_part) + estimate_tokens_utf8(tail_part) + 12;
+
+    // Fit current user prompt first (head+tail preservation if a single huge clipboard paste exceeds window)
+    std::string cur_prompt = user_prompt;
+    size_t max_user_tokens = (prompt_budget > base_tokens + 64) ? (prompt_budget - base_tokens) : 128;
+    size_t cur_tokens = estimate_tokens_utf8(cur_prompt);
+    if (cur_tokens > max_user_tokens) {
+        size_t total_chars = utf8_char_count(cur_prompt);
+        double ratio = static_cast<double>(max_user_tokens) / static_cast<double>(std::max<size_t>(1, cur_tokens));
+        size_t keep_chars = std::max<size_t>(120, static_cast<size_t>(static_cast<double>(total_chars) * ratio * 0.88));
+        cur_prompt = truncate_head_tail_utf8(cur_prompt, keep_chars);
+        cur_tokens = estimate_tokens_utf8(cur_prompt);
+    }
+
+    std::string cur_turn = "<|im_start|>user\n" + cur_prompt + "<|im_end|>\n";
+    size_t used_tokens = base_tokens + cur_tokens;
+
+    // Sliding-window history: pack from newest turn backward until token budget is reached (max 8 turns)
+    std::vector<std::string> selected_turns;
+    if (include_history) {
+        std::vector<std::pair<std::string, std::string>> hist_copy;
+        {
+            std::lock_guard<std::mutex> lk(queue_mu_);
+            hist_copy = history_;
+        }
+        size_t count = 0;
+        for (auto it = hist_copy.rbegin(); it != hist_copy.rend() && count < 8; ++it, ++count) {
+            std::string turn =
+                "<|im_start|>user\n" + it->first + "<|im_end|>\n" +
+                "<|im_start|>assistant\n" + it->second + "<|im_end|>\n";
+            size_t t_tok = estimate_tokens_utf8(turn);
+            if (used_tokens + t_tok > prompt_budget) {
+                break;
+            }
+            used_tokens += t_tok;
+            selected_turns.push_back(std::move(turn));
         }
     }
 
-    out += "<|im_start|>user\n" + user_prompt + "<|im_end|>\n";
-    out += "<|im_start|>assistant\n";
-    if (is_qwen3_) {
-        // Disable Qwen3 reasoning monologue for instant, crisp desktop pet responses
-        out += "<think>\n\n</think>\n\n";
+    std::string out;
+    out.reserve(sys_part.size() + cur_turn.size() + tail_part.size() + selected_turns.size() * 256);
+    out += sys_part;
+    for (auto it = selected_turns.rbegin(); it != selected_turns.rend(); ++it) {
+        out += *it;
     }
+    out += cur_turn;
+    out += tail_part;
+
+    out_est_tokens = used_tokens;
     return out;
 }
 
@@ -624,16 +705,21 @@ void NPUBrain::worker_loop() {
             PostMessageW(notify_hwnd_, WM_APP_GEN_STARTED, 0, reinterpret_cast<LPARAM>(msg));
         }
 
-        std::string prompt_text = build_chatml(req.prompt, req.remember);
-        // Safely bound prompt for NPU MAX_PROMPT_LEN=1024
-        if (prompt_text.size() > 2100) {
-            prompt_text = build_chatml(truncate_utf8_chars(req.prompt, 480, "..."), false);
+        size_t est_prompt_tokens = 0;
+        std::string prompt_text = build_budgeted_chatml(req.prompt, req.remember, est_prompt_tokens);
+
+        // Ensure requested max_new_tokens fits comfortably within total KV cache (MAX_PROMPT_LEN + MIN_RESPONSE_LEN)
+        size_t total_kv = max_prompt_tokens_ + min_response_tokens_;
+        size_t safe_new_tokens = req.max_new_tokens;
+        if (dev_name == "NPU" && total_kv > est_prompt_tokens + 64) {
+            safe_new_tokens = std::min(safe_new_tokens, total_kv - est_prompt_tokens - 32);
         }
+        safe_new_tokens = std::max<size_t>(64, safe_new_tokens);
 
         ov_genai_generation_config* cfg = nullptr;
         g_ov.cfg_create(&cfg);
         if (cfg) {
-            g_ov.cfg_set_max_new_tokens(cfg, req.max_new_tokens);
+            g_ov.cfg_set_max_new_tokens(cfg, safe_new_tokens);
             g_ov.cfg_set_do_sample(cfg, true);
             g_ov.cfg_set_temperature(cfg, req.temperature);
             g_ov.cfg_set_top_p(cfg, 0.90f);

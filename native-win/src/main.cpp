@@ -379,17 +379,20 @@ private:
             return;
         }
 
-        std::string snippet = truncate_utf8_chars(clip_text, 480, "...");
+        // Keep both head (45%) and tail (55%) up to 1200 chars so stack traces / error logs keep their root cause
+        std::string snippet = truncate_head_tail_utf8(clip_text, 1200, 0.45);
         std::string prompt;
         std::string tag;
         std::string user_preview;
         float temp = 0.45f;
+        size_t max_tok = 420;
 
         if (mode == "roast") {
             prompt = "用户刚刚复制了下面这段内容，请你用毒舌损友风格精准吐槽或锐评一下（2-3句话）：\n```\n" + snippet + "\n```";
             tag = "剪贴板锐评";
             user_preview = "📋 [吐槽剪贴板] " + truncate_utf8_chars(snippet, 56);
             temp = 0.75f;
+            max_tok = 220;
         } else if (mode == "explain") {
             prompt = "用户复制了下面这段代码、报错或文本，请你用简单易懂的“说人话”方式解释清楚它是什么、原因或怎么解决（保持一点损友幽默感，简洁直接）：\n```\n" + snippet + "\n```";
             tag = "剪贴板解释";
@@ -400,17 +403,16 @@ private:
             user_preview = "🌐 [翻译剪贴板] " + truncate_utf8_chars(snippet, 56);
         }
 
-        if (chat_.is_visible()) {
-            chat_.append_user(user_preview);
-        }
+        // Always record clipboard requests in ChatPanel so long explanations can be read in full anytime
+        chat_.append_user(user_preview);
 
         BrainRequest req;
         req.kind = "clipboard";
         req.prompt = std::move(prompt);
         req.display_tag = tag;
-        req.show_in_chat = chat_.is_visible();
+        req.show_in_chat = true;
         req.show_in_bubble = true;
-        req.max_new_tokens = 200;
+        req.max_new_tokens = max_tok;
         req.remember = false;
         req.temperature = temp;
         brain_->submit(std::move(req));
@@ -631,7 +633,7 @@ private:
         req.display_tag = "硅宝";
         req.show_in_chat = true;
         req.show_in_bubble = true;
-        req.max_new_tokens = 180;
+        req.max_new_tokens = 320;
         req.remember = true;
         req.temperature = 0.72f;
         brain_->submit(std::move(req));
@@ -673,7 +675,7 @@ private:
         req.display_tag = "暗中观察";
         req.show_in_chat = manual && chat_.is_visible();
         req.show_in_bubble = true;
-        req.max_new_tokens = 90;
+        req.max_new_tokens = 110;
         req.remember = false;
         req.temperature = 0.78f;
         brain_->submit(std::move(req));

@@ -124,9 +124,33 @@ void SpeechBubbleWindow::hide() {
 }
 
 void SpeechBubbleWindow::relayout_and_render() {
+    constexpr float kMaxBodyH = 380.0f;
     float max_text_w = kMaxBubbleWidth - kPadX * 2.0f;
     D2D1_SIZE_F badge_sz = measure_text_utf8(badge_text_, badge_fmt_.Get(), max_text_w, 40.0f);
-    D2D1_SIZE_F body_sz = measure_text_utf8(body_text_, body_fmt_.Get(), max_text_w, 340.0f);
+    D2D1_SIZE_F body_sz = measure_text_utf8(body_text_, body_fmt_.Get(), max_text_w, 2000.0f);
+
+    // Gracefully fit very long replies inside bubble without clipping mid-line
+    if (actions_.empty() && body_sz.height > kMaxBodyH) {
+        const std::string suffix = is_streaming_ ? "…" : "\n……（双击硅宝打开聊天窗看完整回复）";
+        size_t lo = 20;
+        size_t hi = utf8_char_count(body_text_);
+        std::string fitted = body_text_;
+        while (lo <= hi) {
+            size_t mid = lo + (hi - lo) / 2;
+            std::string cand = truncate_utf8_chars(body_text_, mid, suffix);
+            D2D1_SIZE_F sz = measure_text_utf8(cand, body_fmt_.Get(), max_text_w, 2000.0f);
+            if (sz.height <= kMaxBodyH) {
+                fitted = std::move(cand);
+                lo = mid + 1;
+            } else {
+                if (mid == 0) break;
+                hi = mid - 1;
+            }
+        }
+        body_text_ = std::move(fitted);
+        body_sz = measure_text_utf8(body_text_, body_fmt_.Get(), max_text_w, kMaxBodyH);
+    }
+    body_sz.height = std::min(body_sz.height, kMaxBodyH);
 
     float content_w = std::max(badge_sz.width, body_sz.width);
     float pills_h = 0.0f;
